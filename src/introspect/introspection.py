@@ -15,7 +15,7 @@ ERROR = "invalid introspection"
 STAGES = ("parse", "shape", "lookup", "claims", "policy", "render")
 HINTS = ("access_token", "refresh_token")
 HINT_TYPE = {"access_token": "Bearer", "refresh_token": "refresh_token"}
-TOKEN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 ORIGIN = re.compile(r"^https://[a-z0-9][a-z0-9.-]*[a-z0-9]$")
 CLIENT = re.compile(r"^[a-z][a-z0-9._-]{2,31}$")
 SCOPE = re.compile(r"^[a-z][a-z0-9:._-]{2,31}$")
@@ -146,7 +146,7 @@ def parse_request(parsed, request):
     if TOKEN.match(token) is None:
         _fail()
     hint = body.get("token_type_hint")
-    if hint is not None and not isinstance(hint, str):
+    if hint is not None and (not isinstance(hint, str) or hint not in HINTS):
         _fail()
     if hint is None and parsed["require_hint"]:
         return _inactive("shape", "hint")
@@ -216,11 +216,11 @@ def check_claims(looked, now):
     iat = record["iat"]
     nbf = record["nbf"]
     exp = record["exp"]
-    if nbf >= exp:
+    if iat > nbf or nbf >= exp:
         return _inactive("claims", "ordering")
-    if exp - iat >= policy["max_lifetime"]:
+    if exp - iat > policy["max_lifetime"]:
         return _inactive("claims", "lifetime")
-    if stamp >= exp or stamp < nbf - policy["skew"]:
+    if stamp > exp or stamp < nbf - policy["skew"]:
         return _inactive("claims", "window")
     state = dict(looked)
     state.update(
@@ -258,9 +258,8 @@ def apply_policy(claimed, requester):
             _fail()
         audiences.append(text)
     record = claimed["record"]
-    if record["aud"][0] not in claimed["audiences"]:
-        return _inactive("policy", "audience")
-    if any(text not in audiences for text in record["aud"]):
+    policy_audiences = set(claimed["audiences"])
+    if any(text not in policy_audiences or text not in audiences for text in record["aud"]):
         return _inactive("policy", "audience")
     hint = claimed["hint"]
     if hint is not None and record["token_type"] != HINT_TYPE[hint]:
@@ -268,8 +267,8 @@ def apply_policy(claimed, requester):
     allowed = set(claimed["scopes"])
     granted = set(asked)
     chosen = []
-    for text in sorted(granted):
-        if text in allowed:
+    for text in record["scope"]:
+        if text in allowed and text in granted and text not in chosen:
             chosen.append(text)
     if not chosen:
         return _inactive("policy", "scope")
@@ -287,7 +286,6 @@ def apply_policy(claimed, requester):
         }
     )
     state["chosen"] = chosen
-    state["record"]["scope"] = chosen
     return state
 
 
